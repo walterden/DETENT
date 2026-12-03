@@ -5,9 +5,13 @@
 // identifier for EEPROM storage
 #define WIFI_CONFIG_VERSION "init"
 // when CONFIG_PIN is pulled to ground on startup, the device will use the initial password to build an AP
+#ifndef WIFI_CONFIG_PIN
 #define WIFI_CONFIG_PIN IO12
+#endif
 // status indicator pin, first it will light up (kept LOW), on Wifi connection it will blink, when connected to the Wifi it will turn off (kept HIGH)
+#ifndef WIFI_STATUS_PIN
 #define WIFI_STATUS_PIN IO14
+#endif
 
 #include <Arduino.h>
 #include <IotWebConf.h>

@@ -1,6 +1,8 @@
 #include <Arduino.h>
 #include <AsyncTCP.h>
 #include <BTDeviceManager.h>
+#include <DebugProbe.h>
+#include <FakeBC2.h>
 #include <Config.h>
 #include <DirConManager.h>
 #include <ESPmDNS.h>
@@ -30,11 +32,17 @@ bool isWiFiConnected = false;
 DNSServer dnsServer;
 WebServer webServer(WEB_SERVER_PORT);
 HTTPUpdateServer updateServer;
-IotWebConf iotWebConf(Utils::getHostName().c_str(), &dnsServer, &webServer, Utils::getHostName().c_str(), WIFI_CONFIG_VERSION);
+// IotWebConf keeps the raw pointers, so the strings must outlive it (a temporary's c_str() dangles and
+// leaves the AP without a valid password: "softAP(): passphrase too short!")
+static const std::string hostName = Utils::getHostName();
+IotWebConf iotWebConf(hostName.c_str(), &dnsServer, &webServer, hostName.c_str(), WIFI_CONFIG_VERSION);
 
 ServiceManager serviceManager;
 
 void setup() {
+#ifdef CPU_FREQ_MHZ
+  setCpuFrequencyMhz(CPU_FREQ_MHZ);  // lower clock -> cooler board (WiFi+FTMS fine at 160 MHz)
+#endif
   log_i(DEVICE_NAME_PREFIX " " VERSION " starting...");
   log_i("Device name: %s, host name: %s", Utils::getDeviceName().c_str(), Utils::getFQDN().c_str());
 
@@ -47,13 +55,26 @@ void setup() {
   }
   log_i("Bluetooth device manager initialized");
 
+  // GATT services of the emulated CYCPLUS BC2 shifter (advertising is started on demand)
+  FakeBC2::setup(FAKE_BC2_SERIAL);
+  if (strlen(FAKE_BC2_NAME) > 0) {
+    FakeBC2::start(FAKE_BC2_NAME);
+  }
+
   // initialize network events
   WiFi.onEvent(networkEvent);
   log_i("Network events initialized");
 
-  // initialize ethernet interface
+  // initialize ethernet interface (only on boards with an ethernet PHY like the WT32-ETH01)
+#ifndef SHIFTR_NO_ETHERNET
   ETH.begin();
   log_i("Ethernet interface initialized");
+#else
+  // without ethernet the network stack has to be brought up by WiFi before MDNS can start
+  // (IotWebConf switches to AP or STA mode later on)
+  WiFi.mode(WIFI_STA);
+  log_i("WiFi interface initialized");
+#endif
 
   // initialize settings manager
   SettingsManager::initialize(&iotWebConf);
@@ -70,7 +91,108 @@ void setup() {
   // workaround for missing thing name
   strncpy(iotWebConf.getThingNameParameter()->valueBuffer, Utils::getHostName().c_str(), iotWebConf.getThingNameParameter()->getLength());
 
+#if defined(SHIFTR_WIFI_SSID) && defined(SHIFTR_WIFI_PASSWORD)
+  // WiFi credentials baked in at build time (see scripts/wifi_preset.py): store them once if the device
+  // has no WiFi configured yet, so it joins the home network right away instead of opening the AP
+  if (iotWebConf.getWifiSsidParameter()->valueBuffer[0] == '\0') {
+    strncpy(iotWebConf.getWifiSsidParameter()->valueBuffer, SHIFTR_WIFI_SSID, iotWebConf.getWifiSsidParameter()->getLength() - 1);
+    strncpy(iotWebConf.getWifiPasswordParameter()->valueBuffer, SHIFTR_WIFI_PASSWORD, iotWebConf.getWifiPasswordParameter()->getLength() - 1);
+    // IotWebConf only leaves the "not configured" state with an AP/admin password, use the host name
+    if (iotWebConf.getApPasswordParameter()->valueBuffer[0] == '\0') {
+      strncpy(iotWebConf.getApPasswordParameter()->valueBuffer, hostName.c_str(), iotWebConf.getApPasswordParameter()->getLength() - 1);
+    }
+    iotWebConf.saveConfig();
+    log_i("Preset WiFi credentials stored for SSID '%s', restarting", SHIFTR_WIFI_SSID);
+    delay(500);
+    ESP.restart();
+  }
+#endif
+
   webServer.on("/debug", handleWebServerDebug);
+
+  // reverse engineering helpers (see DebugProbe.h), all require the admin login
+  webServer.on("/probe/scan", [] {
+    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
+      return webServer.requestAuthentication();
+    }
+    uint32_t seconds = webServer.hasArg("s") ? webServer.arg("s").toInt() : 5;
+    webServer.send(200, "application/json", DebugProbe::scan(seconds));
+  });
+  webServer.on("/probe/listen", [] {
+    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
+      return webServer.requestAuthentication();
+    }
+    webServer.send(200, "application/json", DebugProbe::connectAndListen(webServer.arg("addr").c_str()));
+  });
+  webServer.on("/probe/fakebc2", [] {
+    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
+      return webServer.requestAuthentication();
+    }
+    String name = webServer.hasArg("name") ? webServer.arg("name") : String("CYCPLUS BC2 55951");
+    FakeBC2::start(name.c_str(), webServer.arg("addr").c_str());
+    webServer.send(200, "text/plain", FakeBC2::getStatus());
+  });
+  webServer.on("/probe/impersonate", [] {
+    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
+      return webServer.requestAuthentication();
+    }
+    FakeBC2::impersonate(webServer.arg("addr").c_str(), DebugProbe::parseHex(webServer.arg("adv")));
+    webServer.send(200, "text/plain", "impersonating");
+  });
+  webServer.on("/probe/calltrainer", [] {
+    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
+      return webServer.requestAuthentication();
+    }
+    FakeBC2::callTrainer(webServer.arg("target").c_str(), webServer.arg("clone").c_str());
+    webServer.send(200, "text/plain", "calling");
+  });
+  // man in the middle between the real BC2 and the trainer: connect to the BC2, advertise as its clone
+  webServer.on("/probe/proxy", [] {
+    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
+      return webServer.requestAuthentication();
+    }
+    String bc2 = webServer.arg("bc2");
+    String name = webServer.hasArg("name") ? webServer.arg("name") : String("CYCPLUS BC2 55951");
+    if (webServer.arg("release") != "0") {
+      BTDeviceManager::setTrainerReleased(true);
+    }
+    String gatt = DebugProbe::isListenConnected() ? String("{\"already\":true}") : DebugProbe::connectAndListen(bc2.c_str());
+    FakeBC2::start(name.c_str(), bc2.c_str());
+    webServer.send(200, "application/json", gatt);
+  });
+  webServer.on("/probe/release", [] {
+    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
+      return webServer.requestAuthentication();
+    }
+    BTDeviceManager::setTrainerReleased(webServer.arg("on") != "0");
+    webServer.send(200, "text/plain", BTDeviceManager::isTrainerReleased() ? "released" : "reconnecting");
+  });
+  webServer.on("/probe/bc2press", [] {
+    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
+      return webServer.requestAuthentication();
+    }
+    int count = webServer.hasArg("n") ? webServer.arg("n").toInt() : 1;
+    for (int index = 0; index < count; index++) {
+      FakeBC2::queuePress(webServer.arg("btn") == "b" ? FakeBC2::BUTTON_B : FakeBC2::BUTTON_A);
+    }
+    webServer.send(200, "text/plain", FakeBC2::getStatus());
+  });
+  webServer.on("/probe/write", [] {
+    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
+      return webServer.requestAuthentication();
+    }
+    String service = webServer.hasArg("svc") ? webServer.arg("svc") : String(NORDIC_UART_SERVICE_UUID);
+    String characteristic = webServer.hasArg("char") ? webServer.arg("char") : String(NORDIC_UART_RX_CHARACTERISTIC_UUID);
+    bool ok = DebugProbe::writeTrainer(BTDeviceManager::getClient(), service.c_str(), characteristic.c_str(), DebugProbe::parseHex(webServer.arg("hex")), webServer.arg("resp") == "1");
+    webServer.send(ok ? 200 : 500, "text/plain", ok ? "ok" : "failed");
+  });
+#ifdef SHIFTR_NATIVE_BC2
+  // manual native shift from the web UI (test the trainer's kick without Zwift)
+  webServer.on("/shift", [] {
+    DirConManager::webShift(webServer.arg("dir") == "up");
+    webServer.send(200, "text/plain", "ok");
+  });
+#endif
   webServer.on("/status", handleWebServerStatus);
   webServer.on("/favicon.ico", [] { handleWebServerFile("favicon.ico"); });
   webServer.on("/style.css", [] { handleWebServerFile("style.css"); });
@@ -146,6 +268,7 @@ void setup() {
 void loop() {
   BTDeviceManager::update();
   DirConManager::update();
+  FakeBC2::update();
   iotWebConf.doLoop();
 }
 
@@ -424,6 +547,22 @@ void handleWebServerStatus() {
     json += " + virtual shifting";
   }
   json += "\",";
+
+  json += "\"fake_bc2\": \"";
+  json += FakeBC2::getStatus();
+  json += "\",";
+
+  json += "\"trainer_protocol\": \"";
+  json += BTDeviceManager::getTrainerProtocolName();
+  json += "\",";
+
+  json += "\"trainer_gear\": ";
+  if (DebugProbe::getCurrentGear() == INT32_MIN) {
+    json += "null";
+  } else {
+    json += DebugProbe::getCurrentGear();
+  }
+  json += ",";
 
   json += "\"free_heap\": ";
   json += ESP.getFreeHeap();

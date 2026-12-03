@@ -8,6 +8,7 @@ double const Calculations::gravity = 9.81;
 double const Calculations::rollingResistanceCoefficient = 0.00415; // Asphalt Road
 double const Calculations::windResistanceCoefficient = 0.51; // Road bike + touring position
 double const Calculations::wheelDiameter = 0.7;
+double const Calculations::zwiftWheelCircumference = 2.105; // 700x25c
 
 /**
  * Calculates the gravitational resistance based on the total weight and the grade
@@ -177,6 +178,63 @@ uint16_t Calculations::calculateFECTargetPowerValue(double totalWeight, double g
   targetPowerValue = round(power * 4);
   log_d("FE-C Target power value: %d (%fW)", targetPowerValue, power);
   return targetPowerValue;
+}
+
+/**
+ * Calculates the power a rider would need on a real road at the given cadence with the virtual gear
+ *
+ * @param totalWeight Total weight of the bike and the rider in kg
+ * @param grade Road grade from Zwift in percent
+ * @param cadence Cadence in RPM
+ * @param gearRatio Virtual gear ratio selected in Zwift
+ * @param difficulty Difficulty in percent (scales gravity and air drag, 100 = realistic)
+ * @return Power in W (negative when the road pushes, e.g. downhill)
+ */
+double Calculations::calculateVirtualRoadPower(double totalWeight, double grade, uint8_t cadence, double gearRatio, uint16_t difficulty) {
+  double difficultyFactor = difficulty / 100.0;
+  double virtualSpeed = cadence / 60.0 * gearRatio * zwiftWheelCircumference;
+  double force = totalWeight * gravity * (sin(atan(grade / 100.0)) * difficultyFactor + rollingResistanceCoefficient)
+               + 0.5 * windResistanceCoefficient * difficultyFactor * virtualSpeed * virtualSpeed;
+  return force * virtualSpeed;
+}
+
+/**
+ * Calculates the grade to send to an FTMS trainer so it produces the power of the virtual gear.
+ *
+ * Measured on a CYCPLUS T2: it ignores crr/cw of the FTMS simulation command and brakes with roughly
+ * F = base + k * grade (about 18N + 4N per percent), nearly independent of speed. So the gear can only
+ * be expressed via the grade: SHIFTR computes the power needed on a real road at the current cadence
+ * with the virtual gear and picks the grade that makes the trainer brake with exactly that power at
+ * its current speed. Between updates the trainer's (nearly) constant force lets the power follow the
+ * cadence by itself.
+ *
+ * @param totalWeight Total weight of the bike and the rider in kg
+ * @param grade Road grade from Zwift in percent
+ * @param trainerSpeed Speed reported by the trainer in m/s
+ * @param cadence Cadence in RPM
+ * @param gearRatio Virtual gear ratio selected in Zwift
+ * @param defaultGearRatio Physical gear ratio on the trainer (only used without trainer speed)
+ * @param difficulty Difficulty in percent
+ * @param trainerBaseForce Trainer braking force at 0% grade in N
+ * @param trainerForcePerGradePercent Additional trainer braking force per 1% grade in N
+ * @param minimumGrade / maximumGrade Range the result is clamped to in percent
+ * @return Grade in 0.01%
+ */
+int16_t Calculations::calculateFTMSGearedGrade(double totalWeight, double grade, double trainerSpeed, uint8_t cadence, double gearRatio, double defaultGearRatio, uint16_t difficulty, double trainerBaseForce, double trainerForcePerGradePercent, double minimumGrade, double maximumGrade) {
+  double targetForce;
+  if ((cadence > 0) && (trainerSpeed > 0.5)) {
+    // same power at the pedals: trainer force * trainer speed = road power with the virtual gear
+    targetForce = calculateVirtualRoadPower(totalWeight, grade, cadence, gearRatio, difficulty) / trainerSpeed;
+  } else {
+    // not pedaling yet: scale the plain road force by the relative gear ratio
+    double difficultyFactor = difficulty / 100.0;
+    targetForce = totalWeight * gravity * (sin(atan(grade / 100.0)) * difficultyFactor + rollingResistanceCoefficient) * calculateRelativeGearRatio(gearRatio, defaultGearRatio);
+  }
+  double gearedGrade = (targetForce - trainerBaseForce) / trainerForcePerGradePercent;
+  if (gearedGrade < minimumGrade) gearedGrade = minimumGrade;
+  if (gearedGrade > maximumGrade) gearedGrade = maximumGrade;
+  log_d("FTMS geared grade: gear %f, road %f%%, cadence %d, trainer %fm/s -> force %fN -> grade %f%%", gearRatio, grade, cadence, trainerSpeed, targetForce, gearedGrade);
+  return (int16_t)round(gearedGrade * 100.0);
 }
 
 /**

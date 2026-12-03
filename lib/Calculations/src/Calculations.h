@@ -5,8 +5,11 @@
 #if defined(ESP32)
   #include <Arduino.h>
 #endif
+
 class Calculations {
  public:
+  static double calculateVirtualRoadPower(double totalWeight, double grade, uint8_t cadence, double gearRatio, uint16_t difficulty);
+  static int16_t calculateFTMSGearedGrade(double totalWeight, double grade, double trainerSpeed, uint8_t cadence, double gearRatio, double defaultGearRatio, uint16_t difficulty, double trainerBaseForce, double trainerForcePerGradePercent, double minimumGrade, double maximumGrade);
   static double calculateGravitationalResistance(double totalWeight, double grade);
   static double calculateRollingResistance(double totalWeight);
   static double calculateWindResistance(double bicycleSpeed, double windSpeed);
@@ -23,6 +26,7 @@ class Calculations {
   static double const rollingResistanceCoefficient;
   static double const windResistanceCoefficient;
   static double const wheelDiameter;
+  static double const zwiftWheelCircumference;
 
  private:
 };

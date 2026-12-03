@@ -10,6 +10,7 @@
 #include <SettingsManager.h>
 #include <Calculations.h>
 #include <FTMS.h>
+#include <DebugProbe.h>
 
 ServiceManager *DirConManager::serviceManager{};
 Timer<> DirConManager::notificationTimer = timer_create_default();
@@ -25,6 +26,69 @@ double DirConManager::defaultGearRatio;
 VirtualShiftingMode DirConManager::virtualShiftingMode;
 
 TrainerMode DirConManager::zwiftTrainerMode;
+uint32_t DirConManager::lastGearChangeMillis = 0;
+uint32_t DirConManager::kickUntilMillis = 0;
+int16_t DirConManager::kickGrade = 0;
+#ifdef SHIFTR_NATIVE_BC2
+HardwareSerial DirConManager::bc2Link(1);  // UART1 to the FakeBC2 node
+int DirConManager::targetTrainerGear = INT32_MIN;
+int DirConManager::lastKickObservedGear = INT32_MIN;
+uint32_t DirConManager::lastNativeKickMillis = 0;
+void DirConManager::sendBC2Shift(bool up) {
+  bc2Link.write(up ? 'A' : 'B');
+  log_i("[bc2] sent shift %s to node", up ? "UP" : "DOWN");
+}
+
+// Closed-loop native shifting: drive the trainer's reported gear toward targetTrainerGear, one
+// confirmed kick at a time. This self-aligns at ride start (0 -> -7 for Zwift gear 8) and self-heals
+// any drift. Called every main-loop tick from update().
+void DirConManager::updateNativeShiftControl() {
+  if (targetTrainerGear == INT32_MIN) {
+    return;  // no virtual shifting seen this ride yet, nothing to anchor to
+  }
+  int actual = DebugProbe::getCurrentGear();
+  if (actual == INT32_MIN) {
+    return;  // no trainer gear telemetry yet
+  }
+  if (actual == targetTrainerGear) {
+    lastKickObservedGear = INT32_MIN;  // in sync; clear any in-flight marker
+    return;
+  }
+  uint32_t now = millis();
+  // a kick stays "in flight" until the readback moves (confirmed) or the confirm window elapses (lost)
+  if (lastKickObservedGear != INT32_MIN) {
+    if (actual != lastKickObservedGear) {
+      lastKickObservedGear = INT32_MIN;  // the previous kick registered, free to send the next
+    } else if ((now - lastNativeKickMillis) < SHIFTR_NATIVE_SHIFT_CONFIRM_MS) {
+      return;  // still waiting for the previous kick to take effect
+    }
+    // else: confirm window passed with no movement -> assume the kick was lost, allow a re-kick
+  }
+  if ((now - lastNativeKickMillis) < SHIFTR_NATIVE_SHIFT_MIN_INTERVAL_MS) {
+    return;  // keep a minimum spacing between kicks
+  }
+  sendBC2Shift(targetTrainerGear > actual);  // one step toward the target
+  lastKickObservedGear = actual;
+  lastNativeKickMillis = now;
+}
+
+// Manual shift triggered from the web UI, so the whole chain (hub -> node -> trainer kick) can be
+// tested without Zwift. It nudges the same absolute target the closed loop chases, so it never
+// fights the sync. Before any trainer telemetry it falls back to a raw kick.
+void DirConManager::webShift(bool up) {
+  int actual = DebugProbe::getCurrentGear();
+  if (actual == INT32_MIN) {
+    sendBC2Shift(up);  // no readback yet: fire a raw kick so the link can still be exercised
+    log_i("[web] manual shift %s (raw, no trainer telemetry)", up ? "UP" : "DOWN");
+    return;
+  }
+  if (targetTrainerGear == INT32_MIN) {
+    targetTrainerGear = actual;  // adopt the trainer's current gear as the anchor
+  }
+  targetTrainerGear = constrain(targetTrainerGear + (up ? 1 : -1), SHIFTR_TRAINER_GEAR_MIN, SHIFTR_TRAINER_GEAR_MAX);
+  log_i("[web] manual shift %s -> trainer target %d", up ? "UP" : "DOWN", targetTrainerGear);
+}
+#endif
 uint64_t DirConManager::zwiftPower;
 int64_t DirConManager::zwiftGrade;
 uint64_t DirConManager::zwiftGearRatio;
@@ -82,6 +146,13 @@ void DirConManager::resetValues() {
   zwiftUserWeight = 7500;
 
   smoothedZwiftGrade = 0;
+  kickUntilMillis = 0;
+  kickGrade = 0;
+#ifdef SHIFTR_NATIVE_BC2
+  targetTrainerGear = INT32_MIN;      // re-anchor on the first gear ratio of the next ride
+  lastKickObservedGear = INT32_MIN;
+  lastNativeKickMillis = 0;
+#endif
   
   trainerInstantaneousPower = 0;
   trainerInstantaneousSpeed = 0;
@@ -107,6 +178,10 @@ bool DirConManager::start() {
       return false;
     }
     resetValues();
+#ifdef SHIFTR_NATIVE_BC2
+    bc2Link.begin(SHIFTR_BC2_UART_BAUD, SERIAL_8N1, SHIFTR_BC2_UART_RX_PIN, SHIFTR_BC2_UART_TX_PIN);
+    log_i("[bc2] UART link to node on RX=%d TX=%d @%d", SHIFTR_BC2_UART_RX_PIN, SHIFTR_BC2_UART_TX_PIN, SHIFTR_BC2_UART_BAUD);
+#endif
     notificationTimer.every(DIRCON_NOTIFICATION_INTERVAL, DirConManager::doNotifications);
     serviceManager->subscribeCallbacks(new DirConServiceManagerCallbacks);
     MDNS.addService(DIRCON_MDNS_SERVICE_NAME, DIRCON_MDNS_SERVICE_PROTOCOL, DIRCON_TCP_PORT);
@@ -133,6 +208,16 @@ void DirConManager::stop() {
 
 void DirConManager::update() {
   notificationTimer.tick();
+#ifdef SHIFTR_NATIVE_BC2
+  updateNativeShiftControl();
+#endif
+  // end the shift kick and settle to the steady resistance
+  if ((kickUntilMillis != 0) && (millis() >= kickUntilMillis)) {
+    kickUntilMillis = 0;
+    if ((zwiftTrainerMode == TrainerMode::SIM_MODE_VIRTUAL_SHIFTING) && (BTDeviceManager::getTrainerProtocol() == TrainerProtocol::TRAINER_PROTOCOL_FTMS)) {
+      updateSIMModeResistance();
+    }
+  }
 }
 
 bool DirConManager::doNotifications(void *arg) {
@@ -153,15 +238,19 @@ void DirConManager::handleNewClient(void *arg, AsyncClient *client) {
       clientAcceptedIndex = clientIndex;
       // enable notifications for FE-C and internal characteristics if virtual shifting or FTMS emulation is enabled
       if (SettingsManager::isVirtualShiftingEnabled() || SettingsManager::isFTMSEnabled()) {
-        Characteristic* tacxFECReadCharacteristic = serviceManager->getCharacteristic(NimBLEUUID(TACX_FEC_READ_CHARACTERISTIC_UUID));
-        if (tacxFECReadCharacteristic != nullptr) {
-          tacxFECReadCharacteristic->addSubscription(clientIndex);
-        } else {
-          log_e("Error enabling notifications for FE-C, characteristic not found, disconnecting client");
-          removeSubscriptions(client);
-          client->stop();
-          client->abort();
-          return;
+        // FE-C trainers deliver speed/cadence/power via the FE-C read characteristic, FTMS trainers are
+        // subscribed directly by the BTDeviceManager (indoor bike data), so FE-C is only required for FE-C
+        if (BTDeviceManager::getTrainerProtocol() != TrainerProtocol::TRAINER_PROTOCOL_FTMS) {
+          Characteristic* tacxFECReadCharacteristic = serviceManager->getCharacteristic(NimBLEUUID(TACX_FEC_READ_CHARACTERISTIC_UUID));
+          if (tacxFECReadCharacteristic != nullptr) {
+            tacxFECReadCharacteristic->addSubscription(clientIndex);
+          } else {
+            log_e("Error enabling notifications for FE-C, characteristic not found, disconnecting client");
+            removeSubscriptions(client);
+            client->stop();
+            client->abort();
+            return;
+          }
         }
         Characteristic* zwiftAsyncCharacteristic = serviceManager->getCharacteristic(NimBLEUUID(ZWIFT_ASYNC_CHARACTERISTIC_UUID));
         if (zwiftAsyncCharacteristic != nullptr) {
@@ -173,8 +262,10 @@ void DirConManager::handleNewClient(void *arg, AsyncClient *client) {
         }
       }
       // send the FE-C request to receive the capabilities
-      if (!BTDeviceManager::writeFECCapabilitiesRequest()) {
-        log_e("Error writing FEC capabilities request");
+      if (BTDeviceManager::getTrainerProtocol() == TrainerProtocol::TRAINER_PROTOCOL_FEC) {
+        if (!BTDeviceManager::writeFECCapabilitiesRequest()) {
+          log_e("Error writing FEC capabilities request");
+        }
       }
       break;
     }
@@ -182,6 +273,9 @@ void DirConManager::handleNewClient(void *arg, AsyncClient *client) {
   updateStatusMessage();
   if (clientAccepted) {
     log_i("Free connection slot found (%d), DirCon connection from %s accepted", clientAcceptedIndex, client->remoteIP().toString().c_str());
+    // disable Nagle: DirCon messages are tiny and latency critical (power/cadence to Zwift, gear changes
+    // from Zwift); with Nagle + delayed ACKs a notification could be held back for up to ~200ms
+    client->setNoDelay(true);
     client->onData(&DirConManager::handleDirConData, NULL);
     client->onError(&DirConManager::handleDirConError, NULL);
     client->onDisconnect(&DirConManager::handleDirConDisconnect, NULL);
@@ -246,8 +340,46 @@ void DirConManager::removeSubscriptions(AsyncClient *client) {
         }
       }
     }
+    // FTMS trainer: if no other client is connected anymore set a flat road (0%) on the trainer
+    if (BTDeviceManager::getTrainerProtocol() == TrainerProtocol::TRAINER_PROTOCOL_FTMS) {
+      bool otherClientConnected = false;
+      for (size_t otherIndex = 0; otherIndex < DIRCON_MAX_CLIENTS; otherIndex++) {
+        if ((otherIndex != clientIndex) && (dirConClients[otherIndex] != nullptr) && dirConClients[otherIndex]->connected()) {
+          otherClientConnected = true;
+        }
+      }
+      if (!otherClientConnected) {
+        resetValues();
+        BTDeviceManager::writeTrainerGrade(0);
+      }
+    }
   }
   updateStatusMessage();
+}
+
+size_t DirConManager::getConnectedClientCount() {
+  size_t connectedClients = 0;
+  for (size_t clientIndex = 0; clientIndex < DIRCON_MAX_CLIENTS; clientIndex++) {
+    if ((dirConClients[clientIndex] != nullptr) && dirConClients[clientIndex]->connected()) {
+      connectedClients++;
+    }
+  }
+  return connectedClients;
+}
+
+void DirConManager::updateTrainerData(bool hasSpeed, uint16_t speed, bool hasCadence, uint8_t cadence, bool hasPower, uint16_t power) {
+  if (hasSpeed) {
+    trainerInstantaneousSpeed = speed;
+  }
+  if (hasCadence) {
+    trainerCadence = cadence;
+  }
+  if (hasPower) {
+    trainerInstantaneousPower = power;
+  }
+  if ((lastGearChangeMillis != 0) && ((millis() - lastGearChangeMillis) < 6000)) {
+    log_i("[latency] t=%lu +%lums power=%dW cadence=%drpm speed=%.1fkm/h", millis(), millis() - lastGearChangeMillis, trainerInstantaneousPower, trainerCadence, trainerInstantaneousSpeed * 3.6 / 1000.0);
+  }
 }
 
 size_t DirConManager::getDirConClientIndex(AsyncClient *client) {
@@ -490,10 +622,9 @@ bool DirConManager::processZwiftSyncRequest(Service *service, Characteristic *ch
             if (requestValues.find(0x00) != requestValues.end()) {
               zwiftPower = requestValues.at(0x00);
             }
-            log_i("FEC target power: %d", (zwiftPower * 4));
-            // FE-C target power is in 0.25W unit
-            if (!BTDeviceManager::writeFECTargetPower((zwiftPower * 4))) {
-              log_e("Error writing FEC target power");
+            log_i("ERG target power: %dW", zwiftPower);
+            if (!BTDeviceManager::writeTrainerTargetPower((uint16_t)zwiftPower)) {
+              log_e("Error writing ERG target power");
             }
             break;
 
@@ -516,7 +647,34 @@ bool DirConManager::processZwiftSyncRequest(Service *service, Characteristic *ch
           // SIM mode parameter update
           case 0x2A:
             if (requestValues.find(0x10) != requestValues.end()) {
-              zwiftGearRatio = requestValues.at(0x10);
+              uint64_t newGearRatio = requestValues.at(0x10);
+              if (newGearRatio != zwiftGearRatio) {
+                lastGearChangeMillis = millis();
+#ifdef SHIFTR_NATIVE_BC2
+                // native BC2 shifting (centered mapping): maintain an absolute target trainer gear;
+                // the closed-loop driver in update() walks the trainer to it with real mechanical kicks.
+                if (newGearRatio != 0) {
+                  if (zwiftGearRatio == 0) {
+                    // first gear ratio of the ride = Zwift's start gear -> anchor the absolute target
+                    targetTrainerGear = SHIFTR_ZWIFT_START_GEAR - SHIFTR_GEAR_ZWIFT_OFFSET;  // 8 - 15 = -7
+                    log_i("[bc2] anchor: zwift start gear -> trainer target %d", targetTrainerGear);
+                  } else {
+                    // one relative step in the shift direction, clamped to the trainer's physical range
+                    int dir = (newGearRatio > zwiftGearRatio) ? 1 : -1;  // higher ratio = harder = up
+                    targetTrainerGear = constrain(targetTrainerGear + dir, SHIFTR_TRAINER_GEAR_MIN, SHIFTR_TRAINER_GEAR_MAX);
+                    log_i("[bc2] shift %s -> trainer target %d", (dir > 0) ? "UP" : "DOWN", targetTrainerGear);
+                  }
+                }
+#else
+                // arm a weak kick toward the new gear (only for FTMS trainers controlled via grade)
+                if ((zwiftGearRatio != 0) && (newGearRatio != 0) && (BTDeviceManager::getTrainerProtocol() == TrainerProtocol::TRAINER_PROTOCOL_FTMS)) {
+                  kickUntilMillis = millis() + FTMS_KICK_DURATION_MS;
+                  kickGrade = (int16_t)FTMS_KICK_GRADE;  // always a brief resistance bump, felt in both directions
+                }
+#endif
+                log_i("[latency] t=%lu gear ratio %.2f -> %.2f", lastGearChangeMillis, zwiftGearRatio / 10000.0, newGearRatio / 10000.0);
+              }
+              zwiftGearRatio = newGearRatio;
             }
             if (zwiftGearRatio == 0) {
               newZwiftTrainerMode = TrainerMode::SIM_MODE;
@@ -536,7 +694,9 @@ bool DirConManager::processZwiftSyncRequest(Service *service, Characteristic *ch
               zwiftBicycleWeight = requestValues.at(0x20);
               if (requestValues.find(0x28) != requestValues.end()) {
                 zwiftUserWeight = requestValues.at(0x28);
-                if (!BTDeviceManager::writeFECUserConfiguration((uint16_t)(zwiftBicycleWeight / 5), zwiftUserWeight, (uint8_t)(Calculations::wheelDiameter / 0.01), (uint8_t)round(defaultGearRatio / 0.03))) {
+                // FTMS has no user configuration command, the weights are only used for SHIFTR's own calculations
+                if ((BTDeviceManager::getTrainerProtocol() == TrainerProtocol::TRAINER_PROTOCOL_FEC) &&
+                    !BTDeviceManager::writeFECUserConfiguration((uint16_t)(zwiftBicycleWeight / 5), zwiftUserWeight, (uint8_t)(Calculations::wheelDiameter / 0.01), (uint8_t)round(defaultGearRatio / 0.03))) {
                   log_e("Error writing FEC user configuration");
                 }
               }
@@ -581,14 +741,36 @@ bool DirConManager::processZwiftSyncRequest(Service *service, Characteristic *ch
 }
 
 void DirConManager::updateSIMModeResistance() {
+  uint32_t startMillis = millis();
+  updateSIMModeResistanceInternal();
+  if ((lastGearChangeMillis != 0) && ((startMillis - lastGearChangeMillis) < 50)) {
+    log_i("[latency] t=%lu trainer write took %lums (%lums after gear change)", millis(), millis() - startMillis, millis() - lastGearChangeMillis);
+  }
+}
+
+void DirConManager::updateSIMModeResistanceInternal() {
   // normal SIM mode w/o virtual shifting, use normal track resistance mode
   if (zwiftTrainerMode == TrainerMode::SIM_MODE) {
-    if (!BTDeviceManager::writeFECTrackResistance((uint16_t)(0x4E20 + zwiftGrade), 0x53)) {
-      log_e("Error writing FEC track resistance");
+    if (!BTDeviceManager::writeTrainerGrade((int16_t)zwiftGrade, 0x53)) {
+      log_e("Error writing SIM track resistance");
     }
   } else if (zwiftTrainerMode == TrainerMode::SIM_MODE_VIRTUAL_SHIFTING) {
+#ifdef SHIFTR_NATIVE_BC2
+    // native BC2 shifting: the gear is applied by the trainer itself (driven via the FakeBC2 node),
+    // so the hub only feeds the terrain grade - exactly like plain SIM mode
+    if (!BTDeviceManager::writeTrainerGrade((int16_t)zwiftGrade, 0x53)) {
+      log_e("Error writing native terrain grade");
+    }
+    return;
+#endif
+    VirtualShiftingMode mode = virtualShiftingMode;
+    // "Basic Resistance" needs the trainer's maximum braking force, which only FE-C reports;
+    // FTMS trainers use the track resistance (grade) calculation instead
+    if ((mode == VirtualShiftingMode::BASIC_RESISTANCE) && (BTDeviceManager::getTrainerProtocol() == TrainerProtocol::TRAINER_PROTOCOL_FTMS)) {
+      mode = VirtualShiftingMode::TRACK_RESISTANCE;
+    }
     // Target Power Mode
-    if (virtualShiftingMode == VirtualShiftingMode::TARGET_POWER) {
+    if (mode == VirtualShiftingMode::TARGET_POWER) {
       uint16_t trainerTargetPower = Calculations::calculateFECTargetPowerValue(
         (zwiftBicycleWeight + zwiftUserWeight) / 100.0,
         (SettingsManager::isGradeSmoothingEnabled() ? smoothedZwiftGrade : zwiftGrade) / 100.0,
@@ -597,12 +779,39 @@ void DirConManager::updateSIMModeResistance() {
         zwiftGearRatio / 10000.0,
         defaultGearRatio,
         difficulty);
-      if (!BTDeviceManager::writeFECTargetPower(trainerTargetPower)) {
-        log_e("Error writing SIM+VS FEC target power");
+      // calculated value is in FE-C units of 0.25W
+      if (!BTDeviceManager::writeTrainerTargetPower((uint16_t)round(trainerTargetPower / 4.0))) {
+        log_e("Error writing SIM+VS target power");
       }
-    
+
     // Track Resistance Mode
-    } else if (virtualShiftingMode == VirtualShiftingMode::TRACK_RESISTANCE) {
+    } else if ((mode == VirtualShiftingMode::TRACK_RESISTANCE) && (BTDeviceManager::getTrainerProtocol() == TrainerProtocol::TRAINER_PROTOCOL_FTMS)) {
+      // FTMS trainer: hand the virtual gear to the trainer's own road model (grade, crr and cw scaled by
+      // the gear), so the gear fixes the "road" and the trainer reacts to cadence changes by itself
+      int16_t gearedGrade = Calculations::calculateFTMSGearedGrade(
+        (zwiftBicycleWeight + zwiftUserWeight) / 100.0,
+        (SettingsManager::isGradeSmoothingEnabled() ? smoothedZwiftGrade : zwiftGrade) / 100.0,
+        trainerInstantaneousSpeed / 1000.0,
+        trainerCadence,
+        zwiftGearRatio / 10000.0,
+        defaultGearRatio,
+        difficulty,
+        FTMS_TRAINER_BASE_FORCE,
+        FTMS_TRAINER_FORCE_PER_GRADE_PERCENT,
+        FTMS_TRAINER_MINIMUM_GRADE,
+        FTMS_TRAINER_MAXIMUM_GRADE);
+      if ((lastGearChangeMillis != 0) && ((millis() - lastGearChangeMillis) < 6000)) {
+        log_i("[latency] t=%lu zwift grade %.2f%% gear %.2f -> grade %.2f%% crr 0 cw 0", millis(), zwiftGrade / 100.0, zwiftGearRatio / 10000.0, gearedGrade / 100.0);
+      }
+      int16_t appliedGrade = gearedGrade;
+      if ((kickUntilMillis != 0) && (millis() < kickUntilMillis)) {
+        appliedGrade += kickGrade;  // brief overshoot = the shift kick
+      }
+      if (!BTDeviceManager::writeTrainerGrade(appliedGrade)) {
+        log_e("Error writing SIM+VS FTMS geared grade");
+      }
+
+    } else if (mode == VirtualShiftingMode::TRACK_RESISTANCE) {
       uint16_t trainerTrackResistanceGrade = Calculations::calculateFECTrackResistanceGrade(
         (zwiftBicycleWeight + zwiftUserWeight) / 100.0,
         (SettingsManager::isGradeSmoothingEnabled() ? smoothedZwiftGrade : zwiftGrade) / 100.0,
@@ -611,8 +820,12 @@ void DirConManager::updateSIMModeResistance() {
         zwiftGearRatio / 10000.0,
         defaultGearRatio,
         difficulty);
-      if (!BTDeviceManager::writeFECTrackResistance(trainerTrackResistanceGrade, 0x53)) {
-        log_e("Error writing SIM+VS FEC track resistance");
+      if ((lastGearChangeMillis != 0) && ((millis() - lastGearChangeMillis) < 6000)) {
+        log_i("[latency] t=%lu zwift grade %.2f%% -> geared grade %.2f%%", millis(), zwiftGrade / 100.0, ((int32_t)trainerTrackResistanceGrade - 0x4E20) / 100.0);
+      }
+      // calculated value is in FE-C units (0.01% with an offset of 0x4E20 = 0%)
+      if (!BTDeviceManager::writeTrainerGrade((int16_t)((int32_t)trainerTrackResistanceGrade - 0x4E20), 0x53)) {
+        log_e("Error writing SIM+VS track resistance");
       }
 
     // Basic Resistance Mode
@@ -777,6 +990,10 @@ TrainerMode DirConManager::getZwiftTrainerMode() {
   return zwiftTrainerMode;
 }
 
+uint16_t DirConManager::getTrainerPower() { return trainerInstantaneousPower; }
+uint8_t DirConManager::getTrainerCadence() { return trainerCadence; }
+uint16_t DirConManager::getTrainerSpeed() { return trainerInstantaneousSpeed; }
+
 std::vector<uint8_t> DirConManager::processFTMSReadRequest(Service* service, Characteristic* characteristic, std::vector<uint8_t>* requestData) {
   std::vector<uint8_t> returnData;
   if (characteristic->UUID.equals(NimBLEUUID(FITNESS_MACHINE_FEATURE_CHARACTERISTIC_UUID))) {
@@ -813,8 +1030,11 @@ std::vector<uint8_t> DirConManager::processFTMSWriteRequest(Service* service, Ch
     {
       // request control
       case 0x00:
-        zwiftTrainerMode = TrainerMode::SIM_MODE;
-        log_i("SIM mode requested");
+        // keep virtual shifting active if Zwift (re)requests control while shifting
+        if (zwiftTrainerMode != TrainerMode::SIM_MODE_VIRTUAL_SHIFTING) {
+          zwiftTrainerMode = TrainerMode::SIM_MODE;
+          log_i("SIM mode requested");
+        }
         success = true;
         break;
 
@@ -843,8 +1063,8 @@ std::vector<uint8_t> DirConManager::processFTMSWriteRequest(Service* service, Ch
             log_e("FTMS target power is negative, setting to 0");
             ftmsPower = 0;
           }
-          if (!BTDeviceManager::writeFECTargetPower(ftmsPower * 4)) {
-            log_e("Error writing ERG FEC target power");
+          if (!BTDeviceManager::writeTrainerTargetPower((uint16_t)ftmsPower)) {
+            log_e("Error writing ERG target power");
           }
           success = true;
         } else {
@@ -867,11 +1087,16 @@ std::vector<uint8_t> DirConManager::processFTMSWriteRequest(Service* service, Ch
       case 0x11:
         // [11 00 00 14 00 32 33]
         if (parameter.size() == 6) {
+          // while Zwift does virtual shifting via the Zwift protocol the resistance is calculated by SHIFTR,
+          // a parallel FTMS simulation command must not override it
+          if (zwiftTrainerMode == TrainerMode::SIM_MODE_VIRTUAL_SHIFTING) {
+            success = true;
+            break;
+          }
           if (zwiftTrainerMode != TrainerMode::SIM_MODE) {
             zwiftTrainerMode = TrainerMode::SIM_MODE;
             log_i("SIM mode requested");
           }
-          zwiftTrainerMode = TrainerMode::SIM_MODE;
           // wind speed in 0.001 m/s
           ftmsWindSpeed = (parameter.at(1) << 8) | parameter.at(0);
           // grade in 0.01%
@@ -880,7 +1105,12 @@ std::vector<uint8_t> DirConManager::processFTMSWriteRequest(Service* service, Ch
           ftmsCrr = parameter.at(4);
           // cw in 0.01
           ftmsCw = parameter.at(5);
-          if (!BTDeviceManager::writeFECTrackResistance((uint16_t)(0x4E20 + ftmsGrade), ftmsCrr)) {
+          if (BTDeviceManager::getTrainerProtocol() == TrainerProtocol::TRAINER_PROTOCOL_FTMS) {
+            // FTMS trainer: forward the simulation parameters 1:1
+            if (!BTDeviceManager::writeFTMSSimulationParameters(ftmsWindSpeed, ftmsGrade, ftmsCrr, ftmsCw)) {
+              log_e("Error writing SIM FTMS simulation parameters");
+            }
+          } else if (!BTDeviceManager::writeFECTrackResistance((uint16_t)(0x4E20 + ftmsGrade), ftmsCrr)) {
             log_e("Error writing SIM FEC track resistance");
           }
           success = true;

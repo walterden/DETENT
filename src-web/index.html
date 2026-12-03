@@ -22,6 +22,8 @@
         let service = document.getElementById('service');
         let dircon = document.getElementById('dircon');
         let mode = document.getElementById('mode');
+        let gearBig = document.getElementById('gear_big');
+        let gearHeader = document.getElementById('gear_header');
         let freeheap = document.getElementById('freeheap');
 
         fetch('/status', {
@@ -47,7 +49,9 @@
                 ble.innerHTML = response.ble_status;
                 service.innerHTML = response.service_status;
                 dircon.innerHTML = response.dircon_status;
-                mode.innerHTML = response.mode;
+                mode.innerHTML = response.mode + (response.trainer_protocol && response.trainer_protocol !== 'none' ? ' (trainer: ' + response.trainer_protocol + ')' : '');
+                gearBig.innerHTML = (response.trainer_gear === null || response.trainer_gear === undefined) ? '—' : response.trainer_gear;
+                gearHeader.style.display = '';
                 freeheap.innerHTML = response.free_heap;
                 statusContainer.style = '';
             })
@@ -64,6 +68,10 @@
         settings.onclick = function () { location.href = '/settings'; };
         let firmware = document.getElementById('firmware_btn');
         firmware.onclick = function () { location.href = '/firmware'; };
+        let shiftUp = document.getElementById('shift_up_btn');
+        if (shiftUp) shiftUp.onclick = function () { fetch('/shift?dir=up', { cache: 'no-store' }); };
+        let shiftDown = document.getElementById('shift_down_btn');
+        if (shiftDown) shiftDown.onclick = function () { fetch('/shift?dir=down', { cache: 'no-store' }); };
         updateStatus();
     }
 </script>
@@ -71,18 +79,25 @@
 <body onLoad="setup()">
 
     <div class="container" id="header_container">
-        <a class="helpbadge" href="https://github.com/JuergenLeber/SHIFTR" target="_blank">?</a>
+        <a class="helpbadge" href="https://github.com/walterden/DETENT" target="_blank">?</a>
         <div id="header_wrapper">
             <div id="logo_container">
                 <img src="favicon.ico" width=64 alt="logo" />
-                <h1 class="title">&nbsp;<b>SHIFTR</b>&nbsp;<span id="version" style="display: none"></span></h1>
+                <h1 class="title">&nbsp;<b>DETENT</b>&nbsp;<span id="version" style="display: none"></span></h1>
             </div>
         </div>
         <h5 id="build_timestamp"></h5>
         <h2 id="device_name" style="display: none">DEVICE-NAME</h2>
+        <h1 class="title" id="gear_header" style="display: none; text-align: center">Gear&nbsp;<span id="gear_big">—</span></h1>
     </div>
     <div class="container" id="connection_container">
         <div id="connection_status" class="statusgreen">Connected</div>
+    </div>
+    <div class="container" id="shift_container">
+        <div class="button-container">
+            <button class="btn" id="shift_down_btn"><label>Gear &minus;</label></button>
+            <button class="btn" id="shift_up_btn"><label>Gear +</label></button>
+        </div>
     </div>
     <div class="container" id="status_container" style="display: none">
         <h1>Status</h1>
@@ -134,9 +149,9 @@
 
     <div class="container">
         <div class="form" style="text-align: center">
-            &copy; Copyright <a href="https://github.com/JuergenLeber/SHIFTR">SHIFTR
-                contributors</a>.
-            <br>Use <a href="https://github.com/JuergenLeber/SHIFTR/issues">GitHub</a> to report bugs and
+            <b>DETENT</b> &mdash; native shifting, based on
+            <a href="https://github.com/JuergenLeber/SHIFTR">SHIFTR</a> (GPL-3.0).
+            <br>Use <a href="https://github.com/walterden/DETENT/issues">GitHub</a> to report bugs and
             request features.
             <br>
         </div>

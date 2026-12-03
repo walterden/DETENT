@@ -1,3 +1,12 @@
+DETENT
+Copyright 2026 DETENT contributors
+
+DETENT is a modified version of SHIFTR (https://github.com/JuergenLeber/SHIFTR),
+modified in 2026 to add native CYCPLUS BC2 gear shifting (via a companion FakeBC2
+node) and Zwift gear synchronisation. Licensed under GPL-3.0 (see LICENSE).
+
+-----------------------------------------------------------------------------
+
 SHIFTR
 Copyright 2024 SHIFTR contributors
 

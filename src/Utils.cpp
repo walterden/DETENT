@@ -2,25 +2,31 @@
 #include <Config.h>
 #include <Utils.h>
 
-uint64_t Utils::macAddress = ESP.getEfuseMac();
+uint64_t Utils::macAddress = 0;
+
+// read the MAC lazily: static initialization order across translation units is undefined, and the
+// AP password in main.cpp is built during static init (it was "SHIFTR-000000" when read too early)
+static uint64_t getEfuseMacAddress() {
+  return ESP.getEfuseMac();
+}
 
 std::string Utils::getMacAddressString() {
   static char macAddressString[18];
-  sprintf(macAddressString, "%02X-%02X-%02X-%02X-%02X-%02X", (uint8_t)(macAddress), (uint8_t)(macAddress >> 8), (uint8_t)(macAddress >> 16), (uint8_t)(macAddress >> 24), (uint8_t)(macAddress >> 32), (uint8_t)(macAddress >> 40));
+  sprintf(macAddressString, "%02X-%02X-%02X-%02X-%02X-%02X", (uint8_t)(getEfuseMacAddress()), (uint8_t)(getEfuseMacAddress() >> 8), (uint8_t)(getEfuseMacAddress() >> 16), (uint8_t)(getEfuseMacAddress() >> 24), (uint8_t)(getEfuseMacAddress() >> 32), (uint8_t)(getEfuseMacAddress() >> 40));
   std::string returnString = macAddressString;
   return returnString;
 }
 
 std::string Utils::getSerialNumberString() {
   static char serialNumberString[16];
-  sprintf(serialNumberString, "%i%i%i", (uint8_t)(macAddress >> 24), (uint8_t)(macAddress >> 32), (uint8_t)(macAddress >> 40));
+  sprintf(serialNumberString, "%i%i%i", (uint8_t)(getEfuseMacAddress() >> 24), (uint8_t)(getEfuseMacAddress() >> 32), (uint8_t)(getEfuseMacAddress() >> 40));
   std::string returnString = serialNumberString;
   return returnString;
 }
 
 std::string Utils::getDeviceName() {
   static char deviceName[strlen(DEVICE_NAME_PREFIX) + 8];
-  sprintf(deviceName, "%s %02X%02X%02X", DEVICE_NAME_PREFIX, (uint8_t)(macAddress >> 24), (uint8_t)(macAddress >> 32), (uint8_t)(macAddress >> 40));
+  sprintf(deviceName, "%s %02X%02X%02X", DEVICE_NAME_PREFIX, (uint8_t)(getEfuseMacAddress() >> 24), (uint8_t)(getEfuseMacAddress() >> 32), (uint8_t)(getEfuseMacAddress() >> 40));
   deviceName[strlen(DEVICE_NAME_PREFIX) + 7] = 0x00;
   std::string returnString = deviceName;
   return returnString;

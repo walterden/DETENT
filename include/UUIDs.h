@@ -23,4 +23,16 @@
 #define FITNESS_MACHINE_CONTROL_POINT_CHARACTERISTIC_UUID "00002ad9-0000-1000-8000-00805f9b34fb"
 #define FITNESS_MACHINE_STATUS_CHARACTERISTIC_UUID "00002ada-0000-1000-8000-00805f9b34fb"
 
+// FTMS control point op codes used to drive FTMS-only trainers (e.g. CYCPLUS T2)
+#define FTMS_OPCODE_REQUEST_CONTROL 0x00
+#define FTMS_OPCODE_RESET 0x01
+#define FTMS_OPCODE_SET_TARGET_POWER 0x05
+#define FTMS_OPCODE_START_OR_RESUME 0x07
+#define FTMS_OPCODE_SET_INDOOR_BIKE_SIMULATION 0x11
+#define FTMS_OPCODE_RESPONSE_CODE 0x80
+
+// FTMS defaults used when Zwift (or FE-C) provides no value
+#define FTMS_DEFAULT_CRR 40  // 0.0040 in 0.0001 units (asphalt road)
+#define FTMS_DEFAULT_CW 51   // 0.51 kg/m in 0.01 units (road bike, touring position)
+
 #endif
