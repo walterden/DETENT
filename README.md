@@ -52,6 +52,8 @@ at ride start and self-heals any drift.
 | GPIO5 (TX) | GPIO4 (RX) |
 | GPIO4 (RX) | GPIO5 (TX) |
 
+![DETENT wiring diagram — two ESP32-S3 boards joined by crossed UART and shared 5V/GND](hardware/images/wiring-diagram.svg)
+
 Power **one** board over USB-C — the `5V` wire feeds the other, so a single cable
 runs both. On the ESP32-S3 Super Mini the `5V` pin is the USB VBUS pin.
 
@@ -61,6 +63,14 @@ runs both. On the ESP32-S3 Super Mini the `5V` pin is the USB VBUS pin.
 
 > Use GPIO4/GPIO5 for the UART — **not** the silk-screened TX/RX pads, which are
 > UART0 and will inject the boot log into the link.
+
+### Assembled build
+
+| Both boards on the protoboard | Solder-side wiring |
+|:---:|:---:|
+| ![DETENT assembled — both ESP32-S3 Super Mini boards on a protoboard](hardware/images/build-front.jpg) | ![Solder side — red 5V, black GND, green/yellow crossed UART](hardware/images/wiring-back.jpg) |
+
+Red = 5V, black = GND, green/yellow = the crossed UART pair.
 
 ### Enclosure
 
