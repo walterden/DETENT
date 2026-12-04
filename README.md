@@ -22,7 +22,8 @@ Two ESP32-S3 boards:
 - **Node** ([`fakebc2-node/`](fakebc2-node/)) — impersonates a CYCPLUS BC2 virtual
   shifter. The trainer connects to it and performs its own mechanical gear change (the
   kick) on each button press.
-- The two boards are joined by a 3-wire UART link.
+- The two boards are joined by a 4-wire link (crossed UART + shared 5V/GND), so a
+  single USB-C cable into either board powers both.
 
 The T2 holds both BLE links at once (FTMS to the hub + BC2 to the node). The native
 kick is generated **inside the trainer firmware** when it receives a BC2 button press —
@@ -39,19 +40,27 @@ at ride start and self-heals any drift.
 ## Hardware
 
 - 2× ESP32-S3 (e.g. ESP32-S3 Super Mini)
-- 3 jumper wires for the UART link
+- 4 jumper wires (UART + shared 5V + GND)
 - CYCPLUS T2 trainer
 
-### Wiring (UART, crossed)
+### Wiring (UART crossed, plus shared 5V power)
 
 | Hub        | Node       |
 |------------|------------|
+| 5V         | 5V         |
+| GND        | GND        |
 | GPIO5 (TX) | GPIO4 (RX) |
 | GPIO4 (RX) | GPIO5 (TX) |
-| GND        | GND        |
 
-> Use GPIO4/GPIO5 — **not** the silk-screened TX/RX pads, which are UART0 and will
-> inject the boot log into the link.
+Power **one** board over USB-C — the `5V` wire feeds the other, so a single cable
+runs both. On the ESP32-S3 Super Mini the `5V` pin is the USB VBUS pin.
+
+> **Do not** connect USB-C to both boards while the `5V` wire is in place — the two
+> supplies would back-feed each other. Use one cable, or remove the `5V` wire before
+> plugging in the second.
+
+> Use GPIO4/GPIO5 for the UART — **not** the silk-screened TX/RX pads, which are
+> UART0 and will inject the boot log into the link.
 
 ## Build & flash (PlatformIO)
 
