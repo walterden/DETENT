@@ -52,7 +52,7 @@ at ride start and self-heals any drift.
 | GPIO5 (TX) | GPIO4 (RX) |
 | GPIO4 (RX) | GPIO5 (TX) |
 
-![DETENT wiring diagram — two ESP32-S3 boards joined by crossed UART and shared 5V/GND](hardware/images/wiring-diagram.svg)
+![DETENT wiring diagram — two ESP32-S3 boards joined by crossed UART and shared 5V/GND](hardware/images/wiring-diagram.png)
 
 Power **one** board over USB-C — the `5V` wire feeds the other, so a single cable
 runs both. On the ESP32-S3 Super Mini the `5V` pin is the USB VBUS pin.
