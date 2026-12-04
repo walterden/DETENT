@@ -39,22 +39,19 @@ jobs:
       - name: Install PlatformIO Core
         run: pip install --upgrade platformio
 
-      - name: Build hub (native shift, esp32s3_native)
-        run: pio run -e esp32s3_native
-
-      - name: Build hub (standalone, esp32s3)
-        run: pio run -e esp32s3
-
-      - name: Build FakeBC2 node (esp32s3)
-        run: pio run -e esp32s3
-        working-directory: fakebc2-node
-
-      - name: Collect binaries
+      - name: Build firmware and collect binaries
         run: |
+          set -e
           mkdir -p artifacts
-          cp .pio/build/esp32s3_native/firmware.bin         artifacts/DETENT-hub-native.bin
-          cp .pio/build/esp32s3/firmware.bin                artifacts/DETENT-hub.bin
-          cp fakebc2-node/.pio/build/esp32s3/firmware.bin   artifacts/DETENT-node.bin
+          # copy each binary right after its build (a later env build clears the
+          # previous env's output directory on this runner)
+          pio run -e esp32s3_native
+          cp .pio/build/esp32s3_native/firmware.bin artifacts/DETENT-hub-native.bin
+          pio run -e esp32s3
+          cp .pio/build/esp32s3/firmware.bin artifacts/DETENT-hub.bin
+          ( cd fakebc2-node && pio run -e esp32s3 )
+          cp fakebc2-node/.pio/build/esp32s3/firmware.bin artifacts/DETENT-node.bin
+          ls -l artifacts
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
