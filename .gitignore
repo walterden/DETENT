@@ -2,3 +2,6 @@
 .vscode
 .DS_Store
 ota.ini
+
+# generated per-build (see scripts/version_stamp.py / version.txt)
+include/Version.h
