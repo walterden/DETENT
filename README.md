@@ -62,6 +62,11 @@ runs both. On the ESP32-S3 Super Mini the `5V` pin is the USB VBUS pin.
 > Use GPIO4/GPIO5 for the UART — **not** the silk-screened TX/RX pads, which are
 > UART0 and will inject the boot log into the link.
 
+### Enclosure
+
+A 3D-printable case for both boards is in [`hardware/case/`](hardware/case/)
+(`DETENT.step`). Export an STL from it to slice and print.
+
 ## Build & flash (PlatformIO)
 
 Hub (this repository root):
