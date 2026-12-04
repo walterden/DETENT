@@ -39,6 +39,20 @@ IotWebConf iotWebConf(hostName.c_str(), &dnsServer, &webServer, hostName.c_str()
 
 ServiceManager serviceManager;
 
+// Config endpoints are open while the hub is in its setup access point (the AP is
+// already password-protected) and require a login once it is connected to WiFi.
+static bool webSetupOrAuth() {
+  iotwebconf::NetworkState state = iotWebConf.getState();
+  if (state == iotwebconf::NetworkState::ApMode || state == iotwebconf::NetworkState::NotConfigured) {
+    return true;
+  }
+  if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
+    webServer.requestAuthentication();
+    return false;
+  }
+  return true;
+}
+
 void setup() {
 #ifdef CPU_FREQ_MHZ
   setCpuFrequencyMhz(CPU_FREQ_MHZ);  // lower clock -> cooler board (WiFi+FTMS fine at 160 MHz)
@@ -218,7 +232,63 @@ void setup() {
   // it in our own auth check broke that by demanding a login the Android captive
   // browser can't present (ERR_HTTP_RESPONSE_CODE_FAILURE).
   webServer.on("/config", [] { iotWebConf.handleConfig(); });
-  
+
+  // Friendly WiFi setup: a page that scans nearby networks, lets you pick one and
+  // enter the password, then stores it in IotWebConf and reboots to join it.
+  webServer.on("/wifi", [] {
+    if (!webSetupOrAuth()) return;
+    handleWebServerFile("wifi.html");
+  });
+  webServer.on("/wifiscan", [] {
+    if (!webSetupOrAuth()) return;
+    iotwebconf::NetworkState state = iotWebConf.getState();
+    if (state == iotwebconf::NetworkState::ApMode || state == iotwebconf::NetworkState::NotConfigured) {
+      WiFi.mode(WIFI_AP_STA);  // keep the setup AP up while scanning as a station
+    }
+    int count = WiFi.scanNetworks();
+    String json = "[";
+    for (int i = 0; i < count; i++) {
+      if (i) json += ",";
+      String ssid = WiFi.SSID(i);
+      ssid.replace("\\", "\\\\");
+      ssid.replace("\"", "\\\"");
+      json += "{\"ssid\":\"";
+      json += ssid;
+      json += "\",\"rssi\":";
+      json += WiFi.RSSI(i);
+      json += ",\"enc\":";
+      json += (WiFi.encryptionType(i) == WIFI_AUTH_OPEN) ? "0" : "1";
+      json += "}";
+    }
+    json += "]";
+    WiFi.scanDelete();
+    webServer.send(200, "application/json", json);
+  });
+  webServer.on("/wifisave", HTTP_POST, [] {
+    if (!webSetupOrAuth()) return;
+    String ssid = webServer.arg("ssid");
+    String password = webServer.arg("password");
+    if (ssid.length() == 0) {
+      webServer.send(400, "text/plain", "ssid required");
+      return;
+    }
+    iotwebconf::Parameter* ssidParameter = iotWebConf.getWifiSsidParameter();
+    iotwebconf::Parameter* passwordParameter = iotWebConf.getWifiPasswordParameter();
+    iotwebconf::Parameter* apPasswordParameter = iotWebConf.getApPasswordParameter();
+    strncpy(ssidParameter->valueBuffer, ssid.c_str(), ssidParameter->getLength() - 1);
+    ssidParameter->valueBuffer[ssidParameter->getLength() - 1] = '\0';
+    strncpy(passwordParameter->valueBuffer, password.c_str(), passwordParameter->getLength() - 1);
+    passwordParameter->valueBuffer[passwordParameter->getLength() - 1] = '\0';
+    if (apPasswordParameter->valueBuffer[0] == '\0') {
+      strncpy(apPasswordParameter->valueBuffer, hostName.c_str(), apPasswordParameter->getLength() - 1);
+      apPasswordParameter->valueBuffer[apPasswordParameter->getLength() - 1] = '\0';
+    }
+    iotWebConf.saveConfig();
+    webServer.send(200, "text/plain", "ok");
+    delay(800);
+    ESP.restart();
+  });
+
   webServer.onNotFound([]() { iotWebConf.handleNotFound(); });
   log_i("WiFi manager and web server initialized");
 
@@ -320,6 +390,9 @@ extern const uint8_t index_html_end[] asm("_binary_src_web_index_html_end");
 extern const uint8_t settings_html_start[] asm("_binary_src_web_settings_html_start");
 extern const uint8_t settings_html_end[] asm("_binary_src_web_settings_html_end");
 
+extern const uint8_t wifi_html_start[] asm("_binary_src_web_wifi_html_start");
+extern const uint8_t wifi_html_end[] asm("_binary_src_web_wifi_html_end");
+
 extern const uint8_t style_css_start[] asm("_binary_src_web_style_css_start");
 extern const uint8_t style_css_end[] asm("_binary_src_web_style_css_end");
 
@@ -333,6 +406,9 @@ void handleWebServerFile(const String& fileName) {
   }
   if (fileName.equals("settings.html")) {
     webServer.send_P(200, "text/html", (char*)settings_html_start, (settings_html_end - settings_html_start));
+  }
+  if (fileName.equals("wifi.html")) {
+    webServer.send_P(200, "text/html", (char*)wifi_html_start, (wifi_html_end - wifi_html_start));
   }
   if (fileName.equals("style.css")) {
     webServer.send_P(200, "text/css", (char*)style_css_start, (style_css_end - style_css_start));

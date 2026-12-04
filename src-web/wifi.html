@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark light">
+    <link rel="shortcut icon" type="image/x-icon" href="favicon.ico">
+    <link rel="stylesheet" type="text/css" href="style.css">
+    <style>
+        .net-list {
+            margin: 0.5em 0;
+            border: 1px solid rgba(0, 0, 0, .15);
+            border-radius: var(--corner);
+            overflow: hidden;
+        }
+
+        .net {
+            display: flex;
+            align-items: center;
+            gap: 0.6em;
+            padding: 0.7em 0.8em;
+            cursor: pointer;
+            border-bottom: 1px solid rgba(0, 0, 0, .08);
+        }
+
+        .net:last-child {
+            border-bottom: none;
+        }
+
+        .net.selected {
+            background: var(--primary);
+            color: #fff;
+        }
+
+        .net .name {
+            flex: 1;
+            overflow-wrap: anywhere;
+        }
+
+        .net .meta {
+            font-size: 0.85em;
+            opacity: 0.8;
+            white-space: nowrap;
+        }
+
+        .bars {
+            display: inline-flex;
+            align-items: flex-end;
+            gap: 2px;
+            height: 1em;
+        }
+
+        .bars i {
+            width: 3px;
+            background: currentColor;
+            opacity: 0.25;
+            border-radius: 1px;
+        }
+
+        .bars i.on {
+            opacity: 1;
+        }
+
+        .bars i:nth-child(1) { height: 25%; }
+        .bars i:nth-child(2) { height: 50%; }
+        .bars i:nth-child(3) { height: 75%; }
+        .bars i:nth-child(4) { height: 100%; }
+
+        .hint {
+            font-size: 0.85em;
+            opacity: 0.75;
+            margin: 0.3em 0 0.6em;
+        }
+
+        #msg {
+            text-align: center;
+            margin-top: 0.8em;
+            min-height: 1.2em;
+        }
+    </style>
+</head>
+
+<script type="text/javascript">
+    let selectedEnc = 1;
+
+    function bars(rssi) {
+        // rssi dBm -> 0..4 bars
+        let level = 0;
+        if (rssi >= -55) level = 4;
+        else if (rssi >= -65) level = 3;
+        else if (rssi >= -75) level = 2;
+        else if (rssi >= -85) level = 1;
+        let html = '<span class="bars">';
+        for (let i = 1; i <= 4; i++) html += '<i class="' + (i <= level ? 'on' : '') + '"></i>';
+        html += '</span>';
+        return html;
+    }
+
+    function esc(s) {
+        return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function pick(ssid, enc, el) {
+        document.getElementById('ssid').value = ssid;
+        selectedEnc = enc;
+        let pwd = document.getElementById('password');
+        pwd.disabled = (enc === 0);
+        pwd.placeholder = (enc === 0) ? 'Open network — no password' : 'WiFi password';
+        document.querySelectorAll('.net').forEach(n => n.classList.remove('selected'));
+        if (el) el.classList.add('selected');
+    }
+
+    function scan() {
+        let list = document.getElementById('netlist');
+        let btn = document.getElementById('scan_btn');
+        btn.disabled = true;
+        list.innerHTML = '<div class="net"><span class="name">Scanning…</span></div>';
+        fetch('/wifiscan', { cache: 'no-store' })
+            .then(r => r.json())
+            .then(nets => {
+                btn.disabled = false;
+                // dedupe by SSID keeping strongest
+                let best = {};
+                nets.forEach(n => {
+                    if (!n.ssid) return;
+                    if (!(n.ssid in best) || n.rssi > best[n.ssid].rssi) best[n.ssid] = n;
+                });
+                let arr = Object.values(best).sort((a, b) => b.rssi - a.rssi);
+                if (arr.length === 0) {
+                    list.innerHTML = '<div class="net"><span class="name">No networks found</span></div>';
+                    return;
+                }
+                list.innerHTML = '';
+                arr.forEach(n => {
+                    let div = document.createElement('div');
+                    div.className = 'net';
+                    div.innerHTML = '<span class="name">' + esc(n.ssid) + '</span>' +
+                        '<span class="meta">' + (n.enc ? '🔒 ' : '') + '</span>' + bars(n.rssi);
+                    div.onclick = function () { pick(n.ssid, n.enc, div); };
+                    list.appendChild(div);
+                });
+            })
+            .catch(() => {
+                btn.disabled = false;
+                list.innerHTML = '<div class="net"><span class="name">Scan failed — try again</span></div>';
+            });
+    }
+
+    function connect() {
+        let ssid = document.getElementById('ssid').value.trim();
+        let password = document.getElementById('password').value;
+        let msg = document.getElementById('msg');
+        if (!ssid) { msg.textContent = 'Enter or pick a network first.'; return; }
+        let btn = document.getElementById('connect_btn');
+        btn.disabled = true;
+        msg.textContent = 'Saving…';
+        let body = 'ssid=' + encodeURIComponent(ssid) + '&password=' + encodeURIComponent(password);
+        fetch('/wifisave', {
+            method: 'POST',
+            cache: 'no-store',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: body
+        })
+            .then(r => r.text())
+            .then(() => {
+                msg.innerHTML = 'Saved. The hub is rebooting and will join <b>' + esc(ssid) +
+                    '</b>.<br>Reconnect this device to your home WiFi, then open ' +
+                    '<b>http://' + location.hostname + '</b> or <b>DETENT-&lt;id&gt;.local</b>.';
+            })
+            .catch(() => {
+                // reboot often drops the connection before the response arrives
+                msg.innerHTML = 'Saved (connection dropped as the hub rebooted).<br>' +
+                    'Reconnect to your home WiFi and reopen the hub.';
+            });
+    }
+
+    function setup() {
+        document.getElementById('scan_btn').onclick = scan;
+        document.getElementById('connect_btn').onclick = connect;
+        document.getElementById('back_btn').onclick = function () { location.href = '/'; };
+        scan();
+    }
+</script>
+
+<body onLoad="setup()">
+
+    <div class="container">
+        <h1 class="title" style="text-align: center">WiFi&nbsp;setup</h1>
+        <div class="form">
+            <p class="hint">Pick your network from the list (tap&nbsp;Rescan to refresh), then enter its
+                password. The hub will reboot and join it.</p>
+
+            <div class="button-container" style="padding-top: 0">
+                <button class="btn" id="scan_btn"><label>Rescan</label></button>
+            </div>
+
+            <div class="net-list" id="netlist"></div>
+
+            <div class="form-control">
+                <label>Network:</label>
+                <input type="text" id="ssid" placeholder="WiFi SSID" autocomplete="off">
+            </div>
+            <div class="form-control">
+                <label>Password:</label>
+                <input type="password" id="password" placeholder="WiFi password" autocomplete="off">
+            </div>
+
+            <div id="msg"></div>
+
+            <div class="button-container">
+                <button class="btn" id="connect_btn"><label>Connect</label></button>
+                <button class="btn" id="back_btn"><label>Back</label></button>
+            </div>
+        </div>
+    </div>
+
+</body>
+
+</html>
