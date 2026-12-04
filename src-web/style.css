@@ -144,6 +144,19 @@ h2 {
     margin: 0.4em 0;
 }
 
+#status_container .form-control {
+    display: flex;
+    align-items: baseline;
+}
+
+#status_container .form-control label {
+    flex: 0 0 125px;
+}
+
+#status_container .form-control span {
+    overflow-wrap: anywhere;
+}
+
 .form-wrap-control {
     margin: 0.4em 0;
     display: inline-flex;

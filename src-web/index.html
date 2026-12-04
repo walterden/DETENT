@@ -2,6 +2,7 @@
 <html lang="en">
 
 <head>
+    <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="color-scheme" content="dark light">
     <link rel="shortcut icon" type="image/x-icon" href="favicon.ico">
@@ -16,7 +17,6 @@
         let deviceName = document.getElementById('device_name');
         let statusContainer = document.getElementById('status_container');
         let hostName = document.getElementById('hostname');
-        let ethernet = document.getElementById('ethernet');
         let wifi = document.getElementById('wifi');
         let ble = document.getElementById('ble');
         let service = document.getElementById('service');
@@ -44,13 +44,12 @@
                 deviceName.style = '';
                 deviceName.innerHTML = response.device_name;
                 hostName.innerHTML = response.hostname;
-                ethernet.innerHTML = response.ethernet_status;
                 wifi.innerHTML = response.wifi_status;
                 ble.innerHTML = response.ble_status;
                 service.innerHTML = response.service_status;
                 dircon.innerHTML = response.dircon_status;
                 mode.innerHTML = response.mode + (response.trainer_protocol && response.trainer_protocol !== 'none' ? ' (trainer: ' + response.trainer_protocol + ')' : '');
-                gearBig.innerHTML = (response.trainer_gear === null || response.trainer_gear === undefined) ? '—' : response.trainer_gear;
+                gearBig.innerHTML = (response.trainer_gear === null || response.trainer_gear === undefined) ? '&mdash;' : response.trainer_gear;
                 gearHeader.style.display = '';
                 freeheap.innerHTML = response.free_heap;
                 statusContainer.style = '';
@@ -88,7 +87,7 @@
         </div>
         <h5 id="build_timestamp"></h5>
         <h2 id="device_name" style="display: none">DEVICE-NAME</h2>
-        <h1 class="title" id="gear_header" style="display: none; text-align: center">Gear&nbsp;<span id="gear_big">—</span></h1>
+        <h1 class="title" id="gear_header" style="display: none; text-align: center">Gear&nbsp;<span id="gear_big">&mdash;</span></h1>
     </div>
     <div class="container" id="connection_container">
         <div id="connection_status" class="statusgreen">Connected</div>
@@ -106,10 +105,6 @@
                 <div class="form-control">
                     <label>Hostname:</label>
                     <span id="hostname"></span>
-                </div>
-                <div class="form-control">
-                    <label>Ethernet:</label>
-                    <span id="ethernet"></span>
                 </div>
                 <div class="form-control">
                     <label>WiFi:</label>
