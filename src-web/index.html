@@ -63,6 +63,8 @@
     }
 
     function setup() {
+        let wifiBtn = document.getElementById('wifi_btn');
+        if (wifiBtn) wifiBtn.onclick = function () { location.href = '/config'; };
         let settings = document.getElementById('settings_btn');
         settings.onclick = function () { location.href = '/settings'; };
         let firmware = document.getElementById('firmware_btn');
@@ -131,6 +133,9 @@
                     <span id="freeheap"></span>&nbsp;<span>bytes</span>
                 </div>
                 <div class="button-container">
+                    <button class="btn" id="wifi_btn">
+                        <label>WiFi / Network</label>
+                    </button>
                     <button class="btn" id="settings_btn">
                         <label>Device settings</label>
                     </button>

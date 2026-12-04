@@ -212,11 +212,12 @@ void setup() {
       return webServer.requestAuthentication();
     }
     handleWebServerSettings(); });
-  webServer.on("/config", [] { 
-    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
-      return webServer.requestAuthentication();
-    }
-    iotWebConf.handleConfig(); });
+  // handleConfig() authenticates itself, but only when OnLine: in AP/setup mode
+  // it serves the WiFi config form without a login, so the captive-portal popup
+  // and the dashboard "WiFi / Network" button work during first setup. Wrapping
+  // it in our own auth check broke that by demanding a login the Android captive
+  // browser can't present (ERR_HTTP_RESPONSE_CODE_FAILURE).
+  webServer.on("/config", [] { iotWebConf.handleConfig(); });
   
   webServer.onNotFound([]() { iotWebConf.handleNotFound(); });
   log_i("WiFi manager and web server initialized");
