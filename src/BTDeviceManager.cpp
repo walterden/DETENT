@@ -145,13 +145,22 @@ NimBLEAdvertisedDevice* BTDeviceManager::getRemoteDevice() {
 bool BTDeviceManager::connectRemoteDevice(NimBLEAdvertisedDevice* remoteDevice) {
   log_i("Connecting to BLE device %s (%s)", remoteDevice->getAddress().toString().c_str(), remoteDevice->getName().c_str());
   stopScan();
-  nimBLEClient = nullptr;
-  nimBLEClient = NimBLEDevice::createClient();
-  nimBLEClient->setClientCallbacks(new BTClientCallbacks(), true);
-  nimBLEClient->setConnectTimeout(BLE_CONNECT_TIMEOUT);
-  // ask for a short connection interval (7.5-15ms instead of NimBLE's default 30-50ms) so trainer data
-  // and resistance commands are delayed as little as possible; the trainer may negotiate other values
-  nimBLEClient->setConnectionParams(BLE_CONN_INTERVAL_MIN, BLE_CONN_INTERVAL_MAX, 0, BLE_CONN_SUPERVISION_TIMEOUT);
+  // reuse a single client across (re)connects: NimBLE never frees a client on its own and caps the
+  // number of clients (CONFIG_BT_NIMBLE_MAX_CONNECTIONS), so creating one per reconnect leaks the old
+  // one and eventually exhausts the pool, after which createClient() returns null and we can't connect.
+  if (nimBLEClient == nullptr) {
+    nimBLEClient = NimBLEDevice::createClient();
+    if (nimBLEClient == nullptr) {
+      log_e("Failed to create BLE client");
+      statusMessage = "Connection failed";
+      return false;
+    }
+    nimBLEClient->setClientCallbacks(new BTClientCallbacks(), true);
+    nimBLEClient->setConnectTimeout(BLE_CONNECT_TIMEOUT);
+    // ask for a short connection interval (7.5-15ms instead of NimBLE's default 30-50ms) so trainer data
+    // and resistance commands are delayed as little as possible; the trainer may negotiate other values
+    nimBLEClient->setConnectionParams(BLE_CONN_INTERVAL_MIN, BLE_CONN_INTERVAL_MAX, 0, BLE_CONN_SUPERVISION_TIMEOUT);
+  }
   if (!nimBLEClient->connect(remoteDevice)) {
     log_e("Connection to BLE device failed, error %d", nimBLEClient->getLastError());
     statusMessage = "Connection failed";
@@ -271,7 +280,10 @@ bool BTDeviceManager::doScan(void* argument) {
           connected = false;
         }
       }
-      nimBLEScanner->setAdvertisedDeviceCallbacks(new BTAdvertisedDeviceCallbacks(), false);
+      // one shared callback instance for the lifetime of the program: NimBLE does not take ownership of
+      // this pointer (it never deletes it), so allocating a new one on every scan start would leak it
+      static BTAdvertisedDeviceCallbacks scanCallbacks;
+      nimBLEScanner->setAdvertisedDeviceCallbacks(&scanCallbacks, false);
       nimBLEScanner->setActiveScan(true);
       nimBLEScanner->setInterval(97);
       nimBLEScanner->setWindow(37);
