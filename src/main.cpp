@@ -39,20 +39,6 @@ IotWebConf iotWebConf(hostName.c_str(), &dnsServer, &webServer, hostName.c_str()
 
 ServiceManager serviceManager;
 
-// Config endpoints are open while the hub is in its setup access point (the AP is
-// already password-protected) and require a login once it is connected to WiFi.
-static bool webSetupOrAuth() {
-  iotwebconf::NetworkState state = iotWebConf.getState();
-  if (state == iotwebconf::NetworkState::ApMode || state == iotwebconf::NetworkState::NotConfigured) {
-    return true;
-  }
-  if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
-    webServer.requestAuthentication();
-    return false;
-  }
-  return true;
-}
-
 void setup() {
 #ifdef CPU_FREQ_MHZ
   setCpuFrequencyMhz(CPU_FREQ_MHZ);  // lower clock -> cooler board (WiFi+FTMS fine at 160 MHz)
@@ -97,9 +83,10 @@ void setup() {
   iotWebConf.setStatusPin(WIFI_STATUS_PIN);
   iotWebConf.setConfigPin(WIFI_CONFIG_PIN);
   iotWebConf.addParameterGroup(SettingsManager::getIoTWebConfSettingsParameterGroup());
+  // OTA firmware upload with no login (empty credentials disable the update server's basic auth)
   iotWebConf.setupUpdateServer(
-      [](const char* updatePath) { updateServer.setup(&webServer, updatePath, SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str()); },
-      [](const char* userName, char* password) { updateServer.updateCredentials(userName, password); });
+      [](const char* updatePath) { updateServer.setup(&webServer, updatePath); },
+      [](const char* userName, char* password) { updateServer.updateCredentials(emptyString, emptyString); });
   iotWebConf.init();
 
   // workaround for missing thing name
@@ -126,45 +113,27 @@ void setup() {
 
   // reverse engineering helpers (see DebugProbe.h), all require the admin login
   webServer.on("/probe/scan", [] {
-    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
-      return webServer.requestAuthentication();
-    }
     uint32_t seconds = webServer.hasArg("s") ? webServer.arg("s").toInt() : 5;
     webServer.send(200, "application/json", DebugProbe::scan(seconds));
   });
   webServer.on("/probe/listen", [] {
-    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
-      return webServer.requestAuthentication();
-    }
     webServer.send(200, "application/json", DebugProbe::connectAndListen(webServer.arg("addr").c_str()));
   });
   webServer.on("/probe/fakebc2", [] {
-    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
-      return webServer.requestAuthentication();
-    }
     String name = webServer.hasArg("name") ? webServer.arg("name") : String("CYCPLUS BC2 55951");
     FakeBC2::start(name.c_str(), webServer.arg("addr").c_str());
     webServer.send(200, "text/plain", FakeBC2::getStatus());
   });
   webServer.on("/probe/impersonate", [] {
-    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
-      return webServer.requestAuthentication();
-    }
     FakeBC2::impersonate(webServer.arg("addr").c_str(), DebugProbe::parseHex(webServer.arg("adv")));
     webServer.send(200, "text/plain", "impersonating");
   });
   webServer.on("/probe/calltrainer", [] {
-    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
-      return webServer.requestAuthentication();
-    }
     FakeBC2::callTrainer(webServer.arg("target").c_str(), webServer.arg("clone").c_str());
     webServer.send(200, "text/plain", "calling");
   });
   // man in the middle between the real BC2 and the trainer: connect to the BC2, advertise as its clone
   webServer.on("/probe/proxy", [] {
-    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
-      return webServer.requestAuthentication();
-    }
     String bc2 = webServer.arg("bc2");
     String name = webServer.hasArg("name") ? webServer.arg("name") : String("CYCPLUS BC2 55951");
     if (webServer.arg("release") != "0") {
@@ -175,16 +144,10 @@ void setup() {
     webServer.send(200, "application/json", gatt);
   });
   webServer.on("/probe/release", [] {
-    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
-      return webServer.requestAuthentication();
-    }
     BTDeviceManager::setTrainerReleased(webServer.arg("on") != "0");
     webServer.send(200, "text/plain", BTDeviceManager::isTrainerReleased() ? "released" : "reconnecting");
   });
   webServer.on("/probe/bc2press", [] {
-    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
-      return webServer.requestAuthentication();
-    }
     int count = webServer.hasArg("n") ? webServer.arg("n").toInt() : 1;
     for (int index = 0; index < count; index++) {
       FakeBC2::queuePress(webServer.arg("btn") == "b" ? FakeBC2::BUTTON_B : FakeBC2::BUTTON_A);
@@ -192,9 +155,6 @@ void setup() {
     webServer.send(200, "text/plain", FakeBC2::getStatus());
   });
   webServer.on("/probe/write", [] {
-    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
-      return webServer.requestAuthentication();
-    }
     String service = webServer.hasArg("svc") ? webServer.arg("svc") : String(NORDIC_UART_SERVICE_UUID);
     String characteristic = webServer.hasArg("char") ? webServer.arg("char") : String(NORDIC_UART_RX_CHARACTERISTIC_UUID);
     bool ok = DebugProbe::writeTrainer(BTDeviceManager::getClient(), service.c_str(), characteristic.c_str(), DebugProbe::parseHex(webServer.arg("hex")), webServer.arg("resp") == "1");
@@ -211,27 +171,24 @@ void setup() {
   webServer.on("/favicon.ico", [] { handleWebServerFile("favicon.ico"); });
   webServer.on("/style.css", [] { handleWebServerFile("style.css"); });
   webServer.on("/", [] { handleWebServerFile("index.html"); });
-  // the ride settings page is open (no login): it holds only gear ratios and virtual-shifting
-  // preferences on the user's own device. WiFi/network (/config), OTA firmware upload and the
-  // /probe reverse-engineering tools below stay behind the admin login.
+  // All DETENT pages are open (no login) on the user's own device: settings, status, OTA
+  // firmware upload and the /probe reverse-engineering tools.
   webServer.on("/settings", HTTP_GET, [] { handleWebServerFile("settings.html"); });
   webServer.on("/settings", HTTP_POST, [] { handleWebServerSettingsPost(); });
   webServer.on("/devicesettings", [] { handleWebServerSettings(); });
-  // handleConfig() authenticates itself, but only when OnLine: in AP/setup mode
-  // it serves the WiFi config form without a login, so the captive-portal popup
-  // and the dashboard "WiFi / Network" button work during first setup. Wrapping
-  // it in our own auth check broke that by demanding a login the Android captive
-  // browser can't present (ERR_HTTP_RESPONSE_CODE_FAILURE).
+  // /config is IotWebConf's own raw network form. It authenticates itself, but only when OnLine
+  // (in AP/first-setup mode it is open). An AP password is required for the device to leave the
+  // "not configured" state and to secure the setup access point over the air, so it can't simply
+  // be dropped here. Normal WiFi changes go through the open /wifi page below, so /config's online
+  // login is only hit by opening this raw form directly.
   webServer.on("/config", [] { iotWebConf.handleConfig(); });
 
   // Friendly WiFi setup: a page that scans nearby networks, lets you pick one and
   // enter the password, then stores it in IotWebConf and reboots to join it.
   webServer.on("/wifi", [] {
-    if (!webSetupOrAuth()) return;
     handleWebServerFile("wifi.html");
   });
   webServer.on("/wifiscan", [] {
-    if (!webSetupOrAuth()) return;
     iotwebconf::NetworkState state = iotWebConf.getState();
     if (state == iotwebconf::NetworkState::ApMode || state == iotwebconf::NetworkState::NotConfigured) {
       WiFi.mode(WIFI_AP_STA);  // keep the setup AP up while scanning as a station
@@ -256,7 +213,6 @@ void setup() {
     webServer.send(200, "application/json", json);
   });
   webServer.on("/wifisave", HTTP_POST, [] {
-    if (!webSetupOrAuth()) return;
     String ssid = webServer.arg("ssid");
     String password = webServer.arg("password");
     if (ssid.length() == 0) {
