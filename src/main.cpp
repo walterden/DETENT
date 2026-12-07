@@ -211,21 +211,12 @@ void setup() {
   webServer.on("/favicon.ico", [] { handleWebServerFile("favicon.ico"); });
   webServer.on("/style.css", [] { handleWebServerFile("style.css"); });
   webServer.on("/", [] { handleWebServerFile("index.html"); });
-  webServer.on("/settings", HTTP_GET, [] { 
-    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
-      return webServer.requestAuthentication();
-    }
-    handleWebServerFile("settings.html"); });
-  webServer.on("/settings", HTTP_POST, [] { 
-    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
-      return webServer.requestAuthentication();
-    }
-    handleWebServerSettingsPost(); });
-  webServer.on("/devicesettings", [] { 
-    if (!webServer.authenticate(SettingsManager::getUsername().c_str(), SettingsManager::getAPPassword().c_str())) {
-      return webServer.requestAuthentication();
-    }
-    handleWebServerSettings(); });
+  // the ride settings page is open (no login): it holds only gear ratios and virtual-shifting
+  // preferences on the user's own device. WiFi/network (/config), OTA firmware upload and the
+  // /probe reverse-engineering tools below stay behind the admin login.
+  webServer.on("/settings", HTTP_GET, [] { handleWebServerFile("settings.html"); });
+  webServer.on("/settings", HTTP_POST, [] { handleWebServerSettingsPost(); });
+  webServer.on("/devicesettings", [] { handleWebServerSettings(); });
   // handleConfig() authenticates itself, but only when OnLine: in AP/setup mode
   // it serves the WiFi config form without a login, so the captive-portal popup
   // and the dashboard "WiFi / Network" button work during first setup. Wrapping
